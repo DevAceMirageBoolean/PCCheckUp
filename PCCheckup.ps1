@@ -1,7 +1,8 @@
-﻿# PC Checkup — окно программы.
-# Проверка только читает. Любое изменение — только по кнопке, после выбора галочками и подтверждения.
+﻿# PC Checkup — main window.
+# The check only reads. Changes happen only by button, after picking with checkboxes and confirming.
 $ErrorActionPreference = 'Continue'
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:SelfPath = $MyInvocation.MyCommand.Path
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 try {
   Add-Type -Namespace PcCheckUi -Name Native -MemberDefinition @'
@@ -12,6 +13,11 @@ try {
 } catch {}
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+# Language: saved choice, otherwise the Windows language
+$SettingsFile = Join-Path $AppDir 'settings.json'
+. (Join-Path $AppDir 'engine\Lang.ps1')
+try { $saved = (Get-Content -LiteralPath $SettingsFile -Raw -ErrorAction Stop | ConvertFrom-Json).Lang; if ($saved -in 'ru', 'en') { $script:Lang = $saved } } catch {}
+
 . (Join-Path $AppDir 'engine\Checks.ps1')
 . (Join-Path $AppDir 'engine\Report.ps1')
 . (Join-Path $AppDir 'engine\Actions.ps1')
@@ -21,18 +27,19 @@ $BackupDir = Join-Path $AppDir 'backups'
 $MetricsFile = Join-Path $ReportsDir 'last-metrics.json'
 New-Item -ItemType Directory -Force -Path $ReportsDir | Out-Null
 
-# Действия, которые программа может сделать сама (на них ставятся галочки)
+# Actions the app can do by itself (these rows get checkboxes)
 $Fixable = @('RecycleOld', 'DisableStartup', 'DisableGameDVR', 'EnableGameMode', 'SetPowerPlan')
 function Test-Fixable($f) { $f -and ($f.Action -in $Fixable) -and -not $f.Done }
 
-# ---------- цвета и шрифты ----------
+# ---------- colours and fonts ----------
 function Col([string]$hex) { [System.Drawing.ColorTranslator]::FromHtml($hex) }
 $C = @{
   Bg = (Col '#2E3440'); Panel = (Col '#3B4252'); PanelAlt = (Col '#394050'); Panel2 = (Col '#434C5E'); Line = (Col '#4C566A')
   Fg = (Col '#ECEFF4'); Dim = (Col '#D8DEE9'); Muted = (Col '#9AA5B8'); Accent = (Col '#88C0D0'); Blue = (Col '#5E81AC')
   Frost = (Col '#81A1C1'); Red = (Col '#BF616A'); Yellow = (Col '#EBCB8B'); Green = (Col '#A3BE8C')
 }
-$SevText = @{ bad = '●  Проблема'; warn = '●  Стоит глянуть'; info = '●  К сведению'; ok = '✓  В порядке' }
+$SevName = @{ bad = (L 'Проблема' 'Problem'); warn = (L 'Стоит глянуть' 'Worth a look'); info = (L 'К сведению' 'FYI'); ok = (L 'В порядке' 'OK') }
+$SevText = @{ bad = "●  $($SevName.bad)"; warn = "●  $($SevName.warn)"; info = "●  $($SevName.info)"; ok = "✓  $($SevName.ok)" }
 $SevColor = @{ bad = $C.Red; warn = $C.Yellow; info = $C.Frost; ok = $C.Green }
 $SevOrder = @{ bad = 0; warn = 1; info = 2; ok = 3 }
 $Font = New-Object System.Drawing.Font('Segoe UI', 10)
@@ -52,14 +59,14 @@ function New-Btn([string]$Text, [string]$Kind = '') {
     default { $b.BackColor = $C.Panel2; $b.ForeColor = $C.Fg; $b.FlatAppearance.BorderColor = $C.Line }
   }
   if ($Kind) {
-    # Выключенная цветная кнопка становится серой, чтобы не путать
+    # A disabled coloured button turns grey so it is not mistaken for an active one
     $b.Tag = $b.BackColor
     $b.add_EnabledChanged({ if ($this.Enabled) { $this.BackColor = $this.Tag; $this.FlatAppearance.BorderColor = $this.Tag } else { $this.BackColor = $C.Panel2; $this.FlatAppearance.BorderColor = $C.Line } })
   }
   $b
 }
 function Show-Msg([string]$Text, [string]$Icon = 'Information') { [void][System.Windows.Forms.MessageBox]::Show($form, $Text, 'PC Checkup', 'OK', $Icon) }
-function Ask-Yes([string]$Text) { [System.Windows.Forms.MessageBox]::Show($form, $Text, 'PC Checkup — подтверждение', 'YesNo', 'Question', 'Button2') -eq 'Yes' }
+function Ask-Yes([string]$Text) { [System.Windows.Forms.MessageBox]::Show($form, $Text, (L 'PC Checkup — подтверждение' 'PC Checkup — confirm'), 'YesNo', 'Question', 'Button2') -eq 'Yes' }
 function Set-DarkTitle($w) { try { $v = 1; [void][PcCheckUi.Native]::DwmSetWindowAttribute($w.Handle, 20, [ref]$v, 4) } catch {} }
 function New-Dialog([string]$Title, [int]$W, [int]$H) {
   $d = New-Object System.Windows.Forms.Form
@@ -71,7 +78,7 @@ function New-Dialog([string]$Title, [int]$W, [int]$H) {
   $d
 }
 function Set-DarkHeader($list) {
-  # Тёмные заголовки колонок, сами строки и галочки рисует Windows
+  # Dark column headers; rows and checkboxes are drawn by Windows
   $list.OwnerDraw = $true
   $list.add_DrawColumnHeader({
     param($s, $e)
@@ -83,9 +90,9 @@ function Set-DarkHeader($list) {
   $list.add_DrawSubItem({ param($s, $e) $e.DrawDefault = $true })
 }
 
-# ---------- окно «выбери галочками» ----------
+# ---------- "pick with checkboxes" dialog ----------
 function Show-PickList([string]$Title, [string]$Intro, $Rows, [bool]$Checked) {
-  # Rows: объекты { Text; Info; Bytes; Data }. Возвращает $null (пропустить) или { Picked = @(Data...) }
+  # Rows: { Text; Info; Bytes; Data }. Returns $null (skip) or { Picked = @(Data...) }
   $script:PickRows = @($Rows)
   $dlg = New-Dialog $Title 820 600
   $t = New-Object System.Windows.Forms.TableLayoutPanel
@@ -97,7 +104,7 @@ function Show-PickList([string]$Title, [string]$Intro, $Rows, [bool]$Checked) {
   $l = New-Object System.Windows.Forms.ListView
   $l.View = 'Details'; $l.CheckBoxes = $true; $l.FullRowSelect = $true; $l.BorderStyle = 'None'; $l.Dock = 'Fill'
   $l.BackColor = $C.Panel; $l.ForeColor = $C.Fg; $l.HeaderStyle = 'Nonclickable'
-  [void]$l.Columns.Add('Что', 480); [void]$l.Columns.Add('Подробности', 250)
+  [void]$l.Columns.Add((L 'Что' 'Item'), 480); [void]$l.Columns.Add((L 'Подробности' 'Details'), 250)
   Set-DarkHeader $l
   $script:PickLv = $l
   $bottom = New-Object System.Windows.Forms.TableLayoutPanel
@@ -105,27 +112,28 @@ function Show-PickList([string]$Title, [string]$Intro, $Rows, [bool]$Checked) {
   [void]$bottom.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
   [void]$bottom.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
   $left = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ AutoSize = $true; Dock = 'Fill'; WrapContents = $false }
-  $bAll = New-Btn 'Отметить всё'; $bNone = New-Btn 'Снять всё'
+  $bAll = New-Btn (L 'Отметить всё' 'Select all'); $bNone = New-Btn (L 'Снять всё' 'Select none')
   $script:PickTotal = New-Object System.Windows.Forms.Label -Property @{ AutoSize = $true; ForeColor = $C.Accent; Font = $FontBold; Margin = (New-Object System.Windows.Forms.Padding(6, 9, 0, 0)) }
   $left.Controls.AddRange(@($bAll, $bNone, $script:PickTotal))
   $right = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ AutoSize = $true; WrapContents = $false }
-  $bOk = New-Btn 'Готово' 'go'; $bOk.DialogResult = 'OK'
-  $bSkip = New-Btn 'Пропустить'; $bSkip.DialogResult = 'Cancel'; $bSkip.Margin = New-Object System.Windows.Forms.Padding(0)
+  $bOk = New-Btn (L 'Готово' 'Done') 'go'; $bOk.DialogResult = 'OK'
+  $bSkip = New-Btn (L 'Пропустить' 'Skip'); $bSkip.DialogResult = 'Cancel'; $bSkip.Margin = New-Object System.Windows.Forms.Padding(0)
   $right.Controls.AddRange(@($bOk, $bSkip))
   $bottom.Controls.Add($left, 0, 0); $bottom.Controls.Add($right, 1, 0)
   $t.Controls.Add($lbl, 0, 0); $t.Controls.Add($l, 0, 1); $t.Controls.Add($bottom, 0, 2)
   $dlg.Controls.Add($t); $dlg.AcceptButton = $bOk; $dlg.CancelButton = $bSkip
 
-  $l.add_ItemChecked({
+  $script:UpdatePickTotal = {
     $sel = @($script:PickLv.CheckedItems | ForEach-Object { $script:PickRows[[int]$_.Tag] })
     $b = ($sel | Where-Object { $_.Bytes } | Measure-Object Bytes -Sum).Sum
-    $script:PickTotal.Text = "Выбрано: $($sel.Count) из $($script:PickRows.Count)" + $(if ($b) { "  ·  $(Format-Size $b)" } else { '' })
-  })
+    $script:PickTotal.Text = (L "Выбрано: $($sel.Count) из $($script:PickRows.Count)" "Selected: $($sel.Count) of $($script:PickRows.Count)") + $(if ($b) { "  ·  $(Format-Size $b)" } else { '' })
+  }
+  $l.add_ItemChecked({ & $script:UpdatePickTotal })
   $l.add_ItemActivate({ foreach ($it in $script:PickLv.SelectedItems) { $it.Checked = -not $it.Checked } })
   $bAll.add_Click({ foreach ($it in $script:PickLv.Items) { $it.Checked = $true } })
   $bNone.add_Click({ foreach ($it in $script:PickLv.Items) { $it.Checked = $false } })
-  $l.add_Resize({ $w = $script:PickLv.ClientSize.Width - $script:PickLv.Columns[1].Width - 4; if ($w -gt 150) { $script:PickLv.Columns[0].Width = $w } })
-  $dlg.add_Shown({ $w = $script:PickLv.ClientSize.Width - $script:PickLv.Columns[1].Width - 4; if ($w -gt 150) { $script:PickLv.Columns[0].Width = $w } })
+  $fitCols = { $w = $script:PickLv.ClientSize.Width - $script:PickLv.Columns[1].Width - 4; if ($w -gt 150) { $script:PickLv.Columns[0].Width = $w } }
+  $l.add_Resize($fitCols); $dlg.add_Shown($fitCols)
 
   $l.BeginUpdate()
   for ($i = 0; $i -lt $script:PickRows.Count; $i++) {
@@ -135,8 +143,7 @@ function Show-PickList([string]$Title, [string]$Intro, $Rows, [bool]$Checked) {
     [void]$l.Items.Add($it)
   }
   $l.EndUpdate()
-  $script:PickTotal.Text = "Выбрано: $(@($l.CheckedItems).Count) из $($script:PickRows.Count)"
-  if ($Checked) { $b = ($script:PickRows | Where-Object { $_.Bytes } | Measure-Object Bytes -Sum).Sum; if ($b) { $script:PickTotal.Text += "  ·  $(Format-Size $b)" } }
+  & $script:UpdatePickTotal
 
   $res = $dlg.ShowDialog($form)
   $picked = @($l.CheckedItems | ForEach-Object { $script:PickRows[[int]$_.Tag].Data })
@@ -145,9 +152,9 @@ function Show-PickList([string]$Title, [string]$Intro, $Rows, [bool]$Checked) {
   [pscustomobject]@{ Picked = $picked }
 }
 
-# ---------- итоговое подтверждение ----------
+# ---------- final confirmation ----------
 function Show-PlanConfirm($Lines, $Notes) {
-  $dlg = New-Dialog 'PC Checkup — что будет сделано' 720 480
+  $dlg = New-Dialog (L 'PC Checkup — что будет сделано' 'PC Checkup — what will be done') 720 480
   $t = New-Object System.Windows.Forms.TableLayoutPanel
   $t.Dock = 'Fill'; $t.ColumnCount = 1; $t.RowCount = 3; $t.Padding = New-Object System.Windows.Forms.Padding(18, 14, 18, 14)
   [void]$t.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
@@ -156,14 +163,14 @@ function Show-PlanConfirm($Lines, $Notes) {
   $box = New-Object System.Windows.Forms.RichTextBox -Property @{ Dock = 'Fill'; ReadOnly = $true; BorderStyle = 'None'; BackColor = $C.Panel; ForeColor = $C.Fg; DetectUrls = $false }
   $script:Rt2 = $box
   $add = { param($txt, $fnt, $col) $script:Rt2.SelectionStart = $script:Rt2.TextLength; $script:Rt2.SelectionFont = $fnt; $script:Rt2.SelectionColor = $col; $script:Rt2.AppendText($txt) }
-  & $add "Сейчас будет сделано:`n`n" $FontTitle $C.Accent
+  & $add ((L 'Сейчас будет сделано:' 'About to do:') + "`n`n") $FontTitle $C.Accent
   $n = 0; foreach ($ln in $Lines) { $n++; & $add "$n.  " $FontBold $C.Accent; & $add "$ln`n" $Font $C.Fg }
-  if ($Notes) { & $add "`nПропущено:`n" $FontBold $C.Muted; foreach ($ln in $Notes) { & $add "•  $ln`n" $Font $C.Muted } }
-  & $add "`nФайлы уходят только в Корзину. Старые значения настроек сохраняются в папку backups." $FontSmall $C.Muted
-  $chk = New-Object System.Windows.Forms.CheckBox -Property @{ Text = 'Сначала создать точку восстановления (Windows спросит права администратора)'; Checked = $true; AutoSize = $true; ForeColor = $C.Dim; Margin = (New-Object System.Windows.Forms.Padding(0, 12, 0, 6)) }
+  if ($Notes) { & $add ("`n" + (L 'Пропущено:' 'Skipped:') + "`n") $FontBold $C.Muted; foreach ($ln in $Notes) { & $add "•  $ln`n" $Font $C.Muted } }
+  & $add ("`n" + (L 'Файлы уходят только в Корзину. Старые значения настроек сохраняются в папку backups.' 'Files only go to the Recycle Bin. Old setting values are saved to the backups folder.')) $FontSmall $C.Muted
+  $chk = New-Object System.Windows.Forms.CheckBox -Property @{ Text = (L 'Сначала создать точку восстановления (Windows спросит права администратора)' 'Create a restore point first (Windows will ask for administrator rights)'); Checked = $true; AutoSize = $true; ForeColor = $C.Dim; Margin = (New-Object System.Windows.Forms.Padding(0, 12, 0, 6)) }
   $row = New-Object System.Windows.Forms.FlowLayoutPanel -Property @{ AutoSize = $true; Dock = 'Fill'; FlowDirection = 'RightToLeft' }
-  $bCancel = New-Btn 'Отмена'; $bCancel.DialogResult = 'Cancel'; $bCancel.Margin = New-Object System.Windows.Forms.Padding(0)
-  $bGo = New-Btn 'Сделать' 'go'; $bGo.DialogResult = 'OK'
+  $bCancel = New-Btn (L 'Отмена' 'Cancel'); $bCancel.DialogResult = 'Cancel'; $bCancel.Margin = New-Object System.Windows.Forms.Padding(0)
+  $bGo = New-Btn (L 'Сделать' 'Do it') 'go'; $bGo.DialogResult = 'OK'
   $row.Controls.AddRange(@($bCancel, $bGo))
   $t.Controls.Add($box, 0, 0); $t.Controls.Add($chk, 0, 1); $t.Controls.Add($row, 0, 2)
   $dlg.Controls.Add($t); $dlg.AcceptButton = $bGo; $dlg.CancelButton = $bCancel
@@ -172,7 +179,7 @@ function Show-PlanConfirm($Lines, $Notes) {
   [pscustomobject]@{ Restore = $restore }
 }
 
-# ---------- выполнение выбранного ----------
+# ---------- run what was chosen ----------
 function Invoke-Batch($Findings) {
   $plan = @(); $notes = @()
   foreach ($f in @($Findings)) {
@@ -182,59 +189,59 @@ function Invoke-Batch($Findings) {
       $form.Cursor = 'WaitCursor'
       try { $items = @(Get-OldItems -Path $d.Path -Days $d.Days -Extensions $ext -MinBytes ([double]$d.MinBytes) -FilesOnly ([bool]$d.FilesOnly) | Sort-Object Size -Descending) }
       finally { $form.Cursor = 'Default' }
-      if (-not $items.Count) { $notes += "$($f.Title) — переносить нечего (всё свежее или уже убрано)"; continue }
+      if (-not $items.Count) { $notes += "$($f.Title) — $(L 'переносить нечего (всё свежее или уже убрано)' 'nothing to move (all recent or already removed)')"; continue }
       $rows = foreach ($x in $items) {
-        [pscustomobject]@{ Text = $x.Item.Name + $(if ($x.Item.PSIsContainer) { '  (папка)' } else { '' })
-                           Info = "$(Format-Size $x.Size)  ·  $($x.Item.LastWriteTime.ToString('dd.MM.yyyy'))"; Bytes = $x.Size; Data = $x }
+        [pscustomobject]@{ Text = $x.Item.Name + $(if ($x.Item.PSIsContainer) { "  ($(L 'папка' 'folder'))" } else { '' })
+                           Info = "$(Format-Size $x.Size)  ·  $($x.Item.LastWriteTime.ToString('yyyy-MM-dd'))"; Bytes = $x.Size; Data = $x }
       }
-      $intro = "Папка: $($d.Path)`nСними галочки с того, что нужно оставить. Всё отмеченное уйдёт в Корзину — оттуда можно восстановить."
-      if ($d.Days -gt 0) { $intro += " Файлы, которые менялись за последние $($d.Days) дн., сюда не попали." }
-      $p = Show-PickList "Что убрать в Корзину — $($f.Title)" $intro $rows $true
-      if ($null -eq $p -or -not $p.Picked.Count) { $notes += "$($f.Title) — пропущено"; continue }
+      $intro = L "Папка: $($d.Path)`nСними галочки с того, что нужно оставить. Всё отмеченное уйдёт в Корзину — оттуда можно восстановить." "Folder: $($d.Path)`nUntick anything you want to keep. Everything ticked goes to the Recycle Bin — it can be restored from there."
+      if ($d.Days -gt 0) { $intro += (L " Файлы, которые менялись за последние $($d.Days) дн., сюда не попали." " Files changed in the last $($d.Days) days are not listed.") }
+      $p = Show-PickList ((L 'Что убрать в Корзину — ' 'Move to Recycle Bin — ') + $f.Title) $intro $rows $true
+      if ($null -eq $p -or -not $p.Picked.Count) { $notes += "$($f.Title) — $(L 'пропущено' 'skipped')"; continue }
       $bytes = ($p.Picked | Measure-Object Size -Sum).Sum
       $room = Test-RecycleRoom -Path $d.Path -Bytes $bytes
-      if (-not $room.Ok) { Show-Msg $room.Message 'Warning'; $notes += "$($f.Title) — не хватает места в Корзине"; continue }
+      if (-not $room.Ok) { Show-Msg $room.Message 'Warning'; $notes += "$($f.Title) — $(L 'не хватает места в Корзине' 'not enough room in the Recycle Bin')"; continue }
       $plan += [pscustomobject]@{ F = $f; Kind = 'Recycle'; Items = $p.Picked
-        Line = "Убрать в Корзину из «$(Split-Path $d.Path -Leaf)»: $($p.Picked.Count) шт. ($(Format-Size $bytes))" }
+        Line = (L "Убрать в Корзину из «$(Split-Path $d.Path -Leaf)»: $($p.Picked.Count) шт. ($(Format-Size $bytes))" "Move to Recycle Bin from ""$(Split-Path $d.Path -Leaf)"": $($p.Picked.Count) items ($(Format-Size $bytes))") }
     }
     elseif ($f.Action -eq 'DisableStartup') {
       $user = @($d | Where-Object { $_.Scope -eq 'HKCU' }); $sys = @($d | Where-Object { $_.Scope -ne 'HKCU' })
-      $intro = 'Отметь программы, которые НЕ нужно запускать вместе с Windows. Ничего не удаляется — программа просто не будет стартовать сама.'
-      if ($sys.Count) { $intro += "`n`nОбщие для всех пользователей здесь не выключаю (нужны права администратора) — их можно выключить в «Параметры → Приложения → Автозагрузка»: $(($sys | ForEach-Object { $_.Display }) -join ', ')." }
-      if (-not $user.Count) { Show-Msg $intro; $notes += "$($f.Title) — только общие программы, выключаются в Параметрах"; continue }
+      $intro = L 'Отметь программы, которые НЕ нужно запускать вместе с Windows. Ничего не удаляется — программа просто не будет стартовать сама.' 'Tick the programs that should NOT start with Windows. Nothing is deleted — the program just will not start by itself.'
+      if ($sys.Count) { $sn = ($sys | ForEach-Object { $_.Display }) -join ', '; $intro += (L "`n`nОбщие для всех пользователей здесь не выключаю (нужны права администратора) — их можно выключить в «Параметры → Приложения → Автозагрузка»: $sn." "`n`nApps shared by all users are not listed here (they need admin rights) — turn them off in Settings → Apps → Startup: $sn.") }
+      if (-not $user.Count) { Show-Msg $intro; $notes += "$($f.Title) — $(L 'только общие программы, выключаются в Параметрах' 'only shared apps, turn them off in Settings')"; continue }
       $rows = foreach ($e in $user) { [pscustomobject]@{ Text = $e.Display; Info = $e.File; Data = $e } }
-      $p = Show-PickList 'Что выключить в автозагрузке' $intro $rows $false
-      if ($null -eq $p -or -not $p.Picked.Count) { $notes += "$($f.Title) — ничего не выбрано"; continue }
+      $p = Show-PickList (L 'Что выключить в автозагрузке' 'Turn off at startup') $intro $rows $false
+      if ($null -eq $p -or -not $p.Picked.Count) { $notes += "$($f.Title) — $(L 'ничего не выбрано' 'nothing selected')"; continue }
       $plan += [pscustomobject]@{ F = $f; Kind = 'Startup'; Items = $p.Picked
-        Line = "Выключить в автозагрузке: $(($p.Picked | ForEach-Object { $_.Display }) -join ', ')" }
+        Line = (L 'Выключить в автозагрузке: ' 'Turn off at startup: ') + (($p.Picked | ForEach-Object { $_.Display }) -join ', ') }
     }
     else {
       $line = switch ($f.Action) {
-        'DisableGameDVR' { 'Выключить запись игр Xbox Game Bar' }
-        'EnableGameMode' { 'Включить игровой режим Windows' }
-        'SetPowerPlan' { 'Включить «Сбалансированную» схему питания' }
+        'DisableGameDVR' { L 'Выключить запись игр Xbox Game Bar' 'Turn off Xbox Game Bar recording' }
+        'EnableGameMode' { L 'Включить игровой режим Windows' 'Turn on Windows Game Mode' }
+        'SetPowerPlan' { L 'Включить «Сбалансированную» схему питания' 'Switch to the Balanced power plan' }
       }
       if ($line) { $plan += [pscustomobject]@{ F = $f; Kind = 'Simple'; Items = $null; Line = $line } }
     }
   }
 
   if (-not $plan.Count) {
-    $m = 'Ничего не выбрано — ничего не меняю.'
+    $m = L 'Ничего не выбрано — ничего не меняю.' 'Nothing selected — nothing changed.'
     if ($notes) { $m += "`n`n" + ($notes -join "`n") }
     Show-Msg $m; return
   }
   $c = Show-PlanConfirm ($plan | ForEach-Object { $_.Line }) $notes
-  if (-not $c) { $lblStatus.Text = 'Отменено — ничего не изменено.'; return }
+  if (-not $c) { $lblStatus.Text = L 'Отменено — ничего не изменено.' 'Cancelled — nothing changed.'; return }
 
   if ($c.Restore) {
-    $form.Cursor = 'WaitCursor'; $lblStatus.Text = 'Создаю точку восстановления (до минуты)...'; $form.Refresh()
-    try { $m = New-RestorePoint $AppDir } finally { $form.Cursor = 'Default' }
-    if ($m -notlike 'Последняя точка*') {
-      if (-not (Ask-Yes "$m`n`nПродолжить без точки восстановления?")) { $lblStatus.Text = 'Отменено — ничего не изменено.'; return }
+    $form.Cursor = 'WaitCursor'; $lblStatus.Text = L 'Создаю точку восстановления (до минуты)...' 'Creating a restore point (up to a minute)...'; $form.Refresh()
+    try { $rp = New-RestorePoint $AppDir } finally { $form.Cursor = 'Default' }
+    if (-not $rp.Ok) {
+      if (-not (Ask-Yes ($rp.Message + "`n`n" + (L 'Продолжить без точки восстановления?' 'Continue without a restore point?')))) { $lblStatus.Text = L 'Отменено — ничего не изменено.' 'Cancelled — nothing changed.'; return }
     }
   }
 
-  $form.Cursor = 'WaitCursor'; $lblStatus.Text = 'Выполняю...'; $form.Refresh()
+  $form.Cursor = 'WaitCursor'; $lblStatus.Text = L 'Выполняю...' 'Working...'; $form.Refresh()
   $results = @()
   try {
     foreach ($p in $plan) {
@@ -251,18 +258,19 @@ function Invoke-Batch($Findings) {
           }
         }
         $p.F.Done = $true; $p.F.Checked = $false
-      } catch { $results += "Не получилось — $($p.Line): $($_.Exception.Message)" }
+      } catch { $results += (L 'Не получилось — ' 'Failed — ') + "$($p.Line): $($_.Exception.Message)" }
     }
   } finally { $form.Cursor = 'Default' }
   Refresh-List
-  $lblStatus.Text = "Сделано пунктов: $(@($plan | Where-Object { $_.F.Done }).Count) из $($plan.Count)."
+  $doneN = @($plan | Where-Object { $_.F.Done }).Count
+  $lblStatus.Text = L "Сделано пунктов: $doneN из $($plan.Count)." "Done: $doneN of $($plan.Count)."
   Show-Msg (($results | ForEach-Object { "• $_" }) -join "`n`n")
   if ($script:Current) { Show-Details $script:Current }
 }
 
-# ---------- главное окно ----------
+# ---------- main window ----------
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'PC Checkup — проверка компьютера'
+$form.Text = L 'PC Checkup — проверка компьютера' 'PC Checkup — computer health check'
 $form.AutoScaleMode = 'Dpi'
 $form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
 $form.Size = New-Object System.Drawing.Size(1240, 820)
@@ -281,19 +289,20 @@ $form.Controls.Add($grid)
 $head = New-Object System.Windows.Forms.FlowLayoutPanel
 $head.FlowDirection = 'TopDown'; $head.AutoSize = $true; $head.WrapContents = $false; $head.Dock = 'Fill'
 $lblTitle = New-Object System.Windows.Forms.Label -Property @{ Text = '❄ PC Checkup'; AutoSize = $true; ForeColor = $C.Accent; Font = (New-Object System.Drawing.Font('Segoe UI Semibold', 20)) }
-$lblSub = New-Object System.Windows.Forms.Label -Property @{ Text = 'Проверка только смотрит и ничего не меняет. Исправления — только то, что ты отметишь галочками, и после твоего «Да».'; AutoSize = $true; ForeColor = $C.Muted; Margin = (New-Object System.Windows.Forms.Padding(4, 0, 0, 12)) }
+$lblSub = New-Object System.Windows.Forms.Label -Property @{ Text = (L 'Проверка только смотрит и ничего не меняет. Исправления — только то, что ты отметишь галочками, и после твоего «Да».' 'The check only looks and changes nothing. Fixes happen only for what you tick, and only after you say "Yes".'); AutoSize = $true; ForeColor = $C.Muted; Margin = (New-Object System.Windows.Forms.Padding(4, 0, 0, 12)) }
 $head.Controls.AddRange(@($lblTitle, $lblSub))
 $grid.Controls.Add($head, 0, 0)
 
 $bar = New-Object System.Windows.Forms.FlowLayoutPanel
 $bar.AutoSize = $true; $bar.Dock = 'Fill'; $bar.WrapContents = $true; $bar.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
-$btnScan = New-Btn 'Проверить компьютер' 'primary'
-$btnDoChecked = New-Btn 'Сделать отмеченное (0)' 'go'; $btnDoChecked.Enabled = $false
-$btnDoAll = New-Btn 'Сделать всё'; $btnDoAll.Enabled = $false
-$btnReport = New-Btn 'Открыть отчёт'; $btnReport.Enabled = $false
-$btnRestore = New-Btn 'Точка восстановления'
-$btnFolder = New-Btn 'Папка с отчётами'
-$bar.Controls.AddRange(@($btnScan, $btnDoChecked, $btnDoAll, $btnReport, $btnRestore, $btnFolder))
+$btnScan = New-Btn (L 'Проверить компьютер' 'Check computer') 'primary'
+$btnDoChecked = New-Btn (L 'Сделать отмеченное (0)' 'Fix selected (0)') 'go'; $btnDoChecked.Enabled = $false
+$btnDoAll = New-Btn (L 'Сделать всё' 'Fix all'); $btnDoAll.Enabled = $false
+$btnReport = New-Btn (L 'Открыть отчёт' 'Open report'); $btnReport.Enabled = $false
+$btnRestore = New-Btn (L 'Точка восстановления' 'Restore point')
+$btnFolder = New-Btn (L 'Папка с отчётами' 'Reports folder')
+$btnLang = New-Btn (L 'English' 'Русский')
+$bar.Controls.AddRange(@($btnScan, $btnDoChecked, $btnDoAll, $btnReport, $btnRestore, $btnFolder, $btnLang))
 $grid.Controls.Add($bar, 0, 1)
 
 $progRow = New-Object System.Windows.Forms.TableLayoutPanel
@@ -301,7 +310,7 @@ $progRow.ColumnCount = 2; $progRow.RowCount = 1; $progRow.AutoSize = $true; $pro
 [void]$progRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', 320)))
 [void]$progRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
 $prog = New-Object System.Windows.Forms.ProgressBar -Property @{ Dock = 'Fill'; Height = 10; Style = 'Continuous'; Margin = (New-Object System.Windows.Forms.Padding(0, 8, 14, 8)) }
-$lblStatus = New-Object System.Windows.Forms.Label -Property @{ Text = 'Нажми «Проверить компьютер». Это займёт около минуты.'; AutoSize = $true; ForeColor = $C.Dim; Anchor = 'Left'; Margin = (New-Object System.Windows.Forms.Padding(0, 4, 0, 4)) }
+$lblStatus = New-Object System.Windows.Forms.Label -Property @{ Text = (L 'Нажми «Проверить компьютер». Это займёт около минуты.' 'Click "Check computer". It takes about a minute.'); AutoSize = $true; ForeColor = $C.Dim; Anchor = 'Left'; Margin = (New-Object System.Windows.Forms.Padding(0, 4, 0, 4)) }
 $progRow.Controls.Add($prog, 0, 0); $progRow.Controls.Add($lblStatus, 1, 0)
 $grid.Controls.Add($progRow, 0, 2)
 
@@ -326,7 +335,7 @@ $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.MultiSelect = $false; $lv.H
 $lv.OwnerDraw = $true; $lv.HeaderStyle = 'Nonclickable'; $lv.BorderStyle = 'None'
 $lv.BackColor = $C.Panel; $lv.ForeColor = $C.Fg; $lv.Dock = 'Fill'
 $il = New-Object System.Windows.Forms.ImageList; $il.ImageSize = New-Object System.Drawing.Size(1, 32); $lv.SmallImageList = $il
-[void]$lv.Columns.Add('     Статус', 190); [void]$lv.Columns.Add('Раздел', 130); [void]$lv.Columns.Add('Что нашёл', 520); [void]$lv.Columns.Add('Можно сделать', 250)
+[void]$lv.Columns.Add('     ' + (L 'Статус' 'Status'), 190); [void]$lv.Columns.Add((L 'Раздел' 'Section'), 130); [void]$lv.Columns.Add((L 'Что нашёл' 'Finding'), 520); [void]$lv.Columns.Add((L 'Можно сделать' 'Action'), 250)
 try { $lv.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($lv, $true, $null) } catch {}
 $split.Panel1.Controls.Add($lv)
 
@@ -386,7 +395,7 @@ $lv.add_MouseClick({
 $lv.add_DoubleClick({ if ($lv.SelectedItems.Count) { Toggle-Finding ([int]$lv.SelectedItems[0].Tag) } })
 $lv.add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Space' -and $lv.SelectedItems.Count) { Toggle-Finding ([int]$lv.SelectedItems[0].Tag); $e.Handled = $true } })
 
-# подробности
+# details
 $detailBox = New-Object System.Windows.Forms.TableLayoutPanel
 $detailBox.Dock = 'Fill'; $detailBox.ColumnCount = 1; $detailBox.RowCount = 2; $detailBox.Padding = New-Object System.Windows.Forms.Padding(16, 12, 16, 12)
 [void]$detailBox.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
@@ -395,7 +404,7 @@ $rt = New-Object System.Windows.Forms.RichTextBox
 $rt.Dock = 'Fill'; $rt.ReadOnly = $true; $rt.BorderStyle = 'None'; $rt.BackColor = $C.Panel; $rt.ForeColor = $C.Fg; $rt.Font = $Font; $rt.DetectUrls = $false
 $actRow = New-Object System.Windows.Forms.FlowLayoutPanel
 $actRow.AutoSize = $true; $actRow.Dock = 'Fill'; $actRow.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
-$btnAct = New-Btn 'Действие' 'primary'; $btnAct.Visible = $false
+$btnAct = New-Btn 'Action' 'primary'; $btnAct.Visible = $false
 $lblActHint = New-Object System.Windows.Forms.Label -Property @{ AutoSize = $true; ForeColor = $C.Muted; Font = $FontSmall; Margin = (New-Object System.Windows.Forms.Padding(4, 8, 0, 0)) }
 $actRow.Controls.AddRange(@($btnAct, $lblActHint))
 $detailBox.Controls.Add($rt, 0, 0); $detailBox.Controls.Add($actRow, 0, 1)
@@ -408,47 +417,56 @@ function Add-Rt([string]$Text, $Fnt, $Color) {
 }
 function Show-Welcome {
   $rt.Clear()
-  Add-Rt "Что проверяется`n" $FontTitle $C.Accent
-  Add-Rt ("• Система — процессор, память, время загрузки, как давно не перезагружался`n" +
-          "• Диски — свободное место, здоровье, ошибки`n" +
-          "• Мусор — временные файлы, дампы, Корзина, старые установщики`n" +
-          "• Автозагрузка — что стартует с Windows, скрытый автозапуск`n" +
-          "• Безопасность — антивирус, майнеры, прокси, hosts, неподписанные программы`n" +
-          "• Браузеры — расширения, подмена поиска, «политики»`n" +
-          "• Стабильность — аварийные выключения, синие экраны, вылеты за 30 дней`n" +
-          "• Игры и FPS — схема питания, запись Game Bar, частота мониторов`n" +
-          "• Обновления Windows`n`n") $Font $C.Dim
-  Add-Rt 'Проверка ничего не меняет. Пароли, cookies, история браузера и личные файлы не открываются.' $FontSmall $C.Muted
+  Add-Rt ((L 'Что проверяется' 'What gets checked') + "`n") $FontTitle $C.Accent
+  Add-Rt (L ("• Система — процессор, память, время загрузки, как давно не перезагружался`n" +
+             "• Диски — свободное место, здоровье, ошибки`n" +
+             "• Мусор — временные файлы, дампы, Корзина, старые установщики`n" +
+             "• Автозагрузка — что стартует с Windows, скрытый автозапуск`n" +
+             "• Безопасность — антивирус, майнеры, прокси, hosts, неподписанные программы`n" +
+             "• Браузеры — расширения, подмена поиска, «политики»`n" +
+             "• Стабильность — аварийные выключения, синие экраны, вылеты за 30 дней`n" +
+             "• Игры и FPS — схема питания, запись Game Bar, частота мониторов`n" +
+             "• Обновления Windows`n`n") `
+            ("• System — CPU, memory, boot time, days since last restart`n" +
+             "• Disks — free space, health, errors`n" +
+             "• Junk files — temp files, crash dumps, Recycle Bin, old installers`n" +
+             "• Startup — what starts with Windows, hidden autostart`n" +
+             "• Security — antivirus, miners, proxy, hosts, unsigned programs`n" +
+             "• Browsers — extensions, hijacked search, policies`n" +
+             "• Stability — unexpected shutdowns, blue screens, crashes in 30 days`n" +
+             "• Gaming & FPS — power plan, Game Bar recording, monitor refresh rate`n" +
+             "• Windows Update`n`n")) $Font $C.Dim
+  Add-Rt (L 'Проверка ничего не меняет. Пароли, cookies, история браузера и личные файлы не открываются.' 'The check changes nothing. Passwords, cookies, browser history and personal files are not opened.') $FontSmall $C.Muted
   $btnAct.Visible = $false; $lblActHint.Text = ''
 }
 function Show-Details($f) {
   $script:Current = $f
   $rt.Clear()
   Add-Rt "$($f.Title)`n" $FontTitle $SevColor[$f.Severity]
-  Add-Rt "$($SevText[$f.Severity].Trim('●✓ '))  ·  $($f.Category)`n`n" $FontSmall $C.Muted
+  Add-Rt "$($SevName[$f.Severity])  ·  $($f.Category)`n`n" $FontSmall $C.Muted
   if ($f.Detail) { Add-Rt "$($f.Detail)`n`n" $Font $C.Dim }
-  if ($f.Advice) { Add-Rt 'Что советую: ' $FontBold $C.Accent; Add-Rt "$($f.Advice)`n" $Font $C.Fg }
+  if ($f.Advice) { Add-Rt (L 'Что советую: ' 'Suggestion: ') $FontBold $C.Accent; Add-Rt "$($f.Advice)`n" $Font $C.Fg }
   $rt.SelectionStart = 0; $rt.ScrollToCaret()
-  if ($f.Done) { $btnAct.Visible = $false; $lblActHint.Text = '✓ Сделано'; $lblActHint.ForeColor = $C.Green }
+  if ($f.Done) { $btnAct.Visible = $false; $lblActHint.Text = L '✓ Сделано' '✓ Done'; $lblActHint.ForeColor = $C.Green }
   elseif (Test-Fixable $f) {
-    $btnAct.Text = "$($f.ActionLabel) — сделать сейчас"; $btnAct.Visible = $true; $lblActHint.ForeColor = $C.Muted
-    $lblActHint.Text = if ($f.Action -in 'RecycleOld', 'DisableStartup') { 'Сначала покажу список — выберешь галочками. Потом спрошу подтверждение.' } else { 'Перед изменением спрошу подтверждение, старые значения сохраню.' }
+    $btnAct.Text = "$($f.ActionLabel) — $(L 'сделать сейчас' 'do it now')"; $btnAct.Visible = $true; $lblActHint.ForeColor = $C.Muted
+    $lblActHint.Text = if ($f.Action -in 'RecycleOld', 'DisableStartup') { L 'Сначала покажу список — выберешь галочками. Потом спрошу подтверждение.' 'First you get a list to tick. Then I ask for confirmation.' } else { L 'Перед изменением спрошу подтверждение, старые значения сохраню.' 'I will ask before changing anything and save the old values.' }
   }
-  elseif ($f.Action) { $btnAct.Text = $f.ActionLabel; $btnAct.Visible = $true; $lblActHint.ForeColor = $C.Muted; $lblActHint.Text = 'Просто откроет нужное окно — сам ничего не меняет.' }
+  elseif ($f.Action) { $btnAct.Text = $f.ActionLabel; $btnAct.Visible = $true; $lblActHint.ForeColor = $C.Muted; $lblActHint.Text = L 'Просто откроет нужное окно — сам ничего не меняет.' 'Just opens the right window — changes nothing by itself.' }
   else { $btnAct.Visible = $false; $lblActHint.Text = '' }
 }
 
 function Update-Counts {
   $fix = @($script:Shown | Where-Object { Test-Fixable $_ })
   $n = @($fix | Where-Object { $_.Checked }).Count
-  $btnDoChecked.Text = "Сделать отмеченное ($n)"; $btnDoChecked.Enabled = ($n -gt 0)
-  $btnDoAll.Text = "Сделать всё ($($fix.Count))"; $btnDoAll.Enabled = ($fix.Count -gt 0)
-  $lblHint.Text = if ($fix.Count) { "☐ — можно исправить автоматически: кликни по квадратику (или пробел), чтобы отметить" } else { '' }
+  $btnDoChecked.Text = (L 'Сделать отмеченное' 'Fix selected') + " ($n)"; $btnDoChecked.Enabled = ($n -gt 0)
+  $btnDoAll.Text = (L 'Сделать всё' 'Fix all') + " ($($fix.Count))"; $btnDoAll.Enabled = ($fix.Count -gt 0)
+  $lblHint.Text = if ($fix.Count) { L '☐ — можно исправить автоматически: кликни по квадратику (или пробел), чтобы отметить' '☐ — can be fixed automatically: click the box (or press Space) to tick it' } else { '' }
 }
 function Refresh-List {
   for ($i = 0; $i -lt $script:Shown.Count; $i++) {
     $f = $script:Shown[$i]
-    $lv.Items[$i].SubItems[3].Text = if ($f.Done) { '✓ Сделано' } else { "$($f.ActionLabel)" }
+    $lv.Items[$i].SubItems[3].Text = if ($f.Done) { L '✓ Сделано' '✓ Done' } else { "$($f.ActionLabel)" }
   }
   $lv.Invalidate(); Update-Counts
 }
@@ -464,7 +482,7 @@ function Fill-List($Result) {
     [void]$lv.Items.Add($it)
   }
   $lv.EndUpdate()
-  $names = @{ bad = 'Проблем'; warn = 'Стоит глянуть'; info = 'К сведению'; ok = 'В порядке' }
+  $names = @{ bad = (L 'Проблем' 'Problems'); warn = (L 'Стоит глянуть' 'Worth a look'); info = (L 'К сведению' 'FYI'); ok = (L 'В порядке' 'OK') }
   foreach ($k in $SumLabels.Keys) { $SumLabels[$k].Text = "$($names[$k]): $(@($script:Shown | Where-Object { $_.Severity -eq $k }).Count)" }
   Update-Counts
   if ($lv.Items.Count) { $lv.Items[0].Selected = $true; $lv.Items[0].Focused = $true }
@@ -472,34 +490,34 @@ function Fill-List($Result) {
 
 $lv.add_SelectedIndexChanged({ if ($lv.SelectedItems.Count) { Show-Details $script:Shown[[int]$lv.SelectedItems[0].Tag] } })
 
-# ---------- проверка в фоне ----------
+# ---------- background scan ----------
 $sync = [hashtable]::Synchronized(@{})
 $timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 250
 $checksFile = Join-Path $AppDir 'engine\Checks.ps1'
 $script:Shown = @()
 
 function Start-Scan {
-  $sync.Progress = 0; $sync.Status = 'Запускаю...'; $sync.Result = $null; $sync.Error = $null; $sync.Done = $false
+  $sync.Progress = 0; $sync.Status = (L 'Запускаю...' 'Starting...'); $sync.Result = $null; $sync.Error = $null; $sync.Done = $false
   $btnScan.Enabled = $false; $btnReport.Enabled = $false; $btnDoChecked.Enabled = $false; $btnDoAll.Enabled = $false; $btnAct.Visible = $false
   $script:Shown = @(); $lv.Items.Clear(); foreach ($l in $SumLabels.Values) { $l.Text = '' }; $lblHint.Text = ''
-  $rt.Clear(); Add-Rt 'Идёт проверка... Можно пока заниматься своими делами, только не запускай тяжёлые игры — замер нагрузки будет неточным.' $Font $C.Dim
+  $rt.Clear(); Add-Rt (L 'Идёт проверка... Можно пока заниматься своими делами, только не запускай тяжёлые игры — замер нагрузки будет неточным.' 'Checking... You can keep working, just avoid heavy games — they would skew the load measurement.') $Font $C.Dim
   $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
   $iss.ExecutionPolicy = 'Bypass'
   $rs = [runspacefactory]::CreateRunspace($iss); $rs.ApartmentState = 'STA'; $rs.Open()
   $ps = [powershell]::Create(); $ps.Runspace = $rs
   [void]$ps.AddScript({
-    param($sync, $file)
-    try { . $file; $sync.Result = Invoke-PcChecks -Sync $sync }
+    param($sync, $file, $lang)
+    try { $script:Lang = $lang; . $file; $sync.Result = Invoke-PcChecks -Sync $sync -Lang $lang }
     catch { $sync.Error = $_.Exception.Message }
     finally { $sync.Done = $true }
-  }).AddArgument($sync).AddArgument($checksFile)
+  }).AddArgument($sync).AddArgument($checksFile).AddArgument($script:Lang)
   $script:ScanPs = $ps; $script:ScanHandle = $ps.BeginInvoke()
   $timer.Start()
 }
 
 function Complete-Scan {
-  $btnScan.Enabled = $true; $btnScan.Text = 'Проверить ещё раз'
-  if ($sync.Error -or -not $sync.Result) { $lblStatus.Text = 'Проверка не удалась.'; Show-Msg "Проверка не удалась:`n$($sync.Error)" 'Error'; return }
+  $btnScan.Enabled = $true; $btnScan.Text = L 'Проверить ещё раз' 'Check again'
+  if ($sync.Error -or -not $sync.Result) { $lblStatus.Text = L 'Проверка не удалась.' 'The check failed.'; Show-Msg ((L "Проверка не удалась:`n" "The check failed:`n") + $sync.Error) 'Error'; return }
   $r = $sync.Result
   Fill-List $r
   $prev = $null
@@ -508,9 +526,9 @@ function Complete-Scan {
   try {
     New-PcReport -Result $r -OutFile $file -Previous $prev
     $script:LastReport = $file; $btnReport.Enabled = $true
-    @{ Date = $r.Date.ToString('dd.MM.yyyy HH:mm'); Metrics = $r.Metrics } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $MetricsFile -Encoding UTF8
-    $lblStatus.Text = "Готово. Отчёт сохранён: reports\$(Split-Path $file -Leaf)"
-  } catch { $lblStatus.Text = "Готово, но отчёт не сохранился: $($_.Exception.Message)" }
+    @{ Date = $r.Date.ToString('yyyy-MM-dd HH:mm'); Metrics = $r.Metrics } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $MetricsFile -Encoding UTF8
+    $lblStatus.Text = (L 'Готово. Отчёт сохранён: ' 'Done. Report saved: ') + "reports\$(Split-Path $file -Leaf)"
+  } catch { $lblStatus.Text = (L 'Готово, но отчёт не сохранился: ' 'Done, but the report was not saved: ') + $_.Exception.Message }
 }
 
 $timer.add_Tick({
@@ -524,7 +542,7 @@ $timer.add_Tick({
   }
 })
 
-# ---------- кнопки ----------
+# ---------- buttons ----------
 $btnScan.add_Click({ Start-Scan })
 $btnDoChecked.add_Click({ Invoke-Batch @($script:Shown | Where-Object { (Test-Fixable $_) -and $_.Checked }) })
 $btnDoAll.add_Click({
@@ -535,11 +553,19 @@ $btnDoAll.add_Click({
 $btnReport.add_Click({ if ($script:LastReport) { Start-Process $script:LastReport } })
 $btnFolder.add_Click({ Start-Process explorer.exe -ArgumentList "`"$ReportsDir`"" })
 $btnRestore.add_Click({
-  if (-not (Ask-Yes "Создать точку восстановления системы?`n`nЭто «снимок» настроек Windows, к которому можно откатиться, если что-то пойдёт не так. Нужны права администратора — Windows спросит разрешение. Займёт до минуты.")) { return }
-  $form.Cursor = 'WaitCursor'; $lblStatus.Text = 'Создаю точку восстановления (до минуты)...'; $form.Refresh()
-  try { $m = New-RestorePoint $AppDir } finally { $form.Cursor = 'Default' }
-  $lblStatus.Text = 'Точка восстановления: готово.'
-  Show-Msg $m
+  if (-not (Ask-Yes (L "Создать точку восстановления системы?`n`nЭто «снимок» настроек Windows, к которому можно откатиться, если что-то пойдёт не так. Нужны права администратора — Windows спросит разрешение. Займёт до минуты." "Create a system restore point?`n`nIt is a snapshot of Windows settings you can roll back to if something goes wrong. Administrator rights are needed — Windows will ask. Takes up to a minute."))) { return }
+  $form.Cursor = 'WaitCursor'; $lblStatus.Text = L 'Создаю точку восстановления (до минуты)...' 'Creating a restore point (up to a minute)...'; $form.Refresh()
+  try { $rp = New-RestorePoint $AppDir } finally { $form.Cursor = 'Default' }
+  $lblStatus.Text = $(if ($rp.Ok) { L 'Точка восстановления: готово.' 'Restore point: done.' } else { L 'Точка восстановления не создана.' 'Restore point was not created.' })
+  Show-Msg $rp.Message
+})
+$btnLang.add_Click({
+  if ($timer.Enabled -and -not (Ask-Yes (L 'Идёт проверка. Прервать и сменить язык?' 'A check is running. Stop it and switch language?'))) { return }
+  $new = if ($script:Lang -eq 'ru') { 'en' } else { 'ru' }
+  try { @{ Lang = $new } | ConvertTo-Json | Set-Content -LiteralPath $SettingsFile -Encoding UTF8 } catch {}
+  # Restart the window in the new language
+  Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', "`"$script:SelfPath`"") -ErrorAction SilentlyContinue
+  $form.Close()
 })
 
 $btnAct.add_Click({
@@ -554,10 +580,10 @@ $btnAct.add_Click({
       'OpenFolder' { Start-Process explorer.exe -ArgumentList "`"$d`"" }
       'OpenBrowser' {
         try { Start-Process $d.Exe -ArgumentList $d.Url -ErrorAction Stop }
-        catch { Show-Msg "Не получилось открыть браузер. Открой его сам и введи в адресной строке:`n$($d.Url)" }
+        catch { Show-Msg ((L "Не получилось открыть браузер. Открой его сам и введи в адресной строке:`n" "Could not open the browser. Open it yourself and type in the address bar:`n") + $d.Url) }
       }
     }
-  } catch { Show-Msg "Не получилось: $($_.Exception.Message)" 'Warning' }
+  } catch { Show-Msg ((L 'Не получилось: ' 'Failed: ') + $_.Exception.Message) 'Warning' }
 })
 
 $form.add_Shown({
