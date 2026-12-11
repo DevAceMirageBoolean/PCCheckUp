@@ -1,4 +1,6 @@
-﻿# PC Checkup — HTML-отчёт (тёмная тема Nord).
+﻿# PC Checkup — HTML report (dark Nord theme).
+
+. (Join-Path $PSScriptRoot 'Lang.ps1')
 
 function ConvertTo-HtmlText([string]$s) {
   if (-not $s) { return '' }
@@ -7,19 +9,21 @@ function ConvertTo-HtmlText([string]$s) {
 
 function New-PcReport {
   param($Result, [string]$OutFile, $Previous)
-  $sevName = @{ bad = 'Проблема'; warn = 'Стоит глянуть'; info = 'К сведению'; ok = 'В порядке' }
+  $sevName = @{ bad = (L 'Проблема' 'Problem'); warn = (L 'Стоит глянуть' 'Worth a look'); info = (L 'К сведению' 'FYI'); ok = (L 'В порядке' 'OK') }
   $order = @{ bad = 0; warn = 1; info = 2; ok = 3 }
   $fs = @($Result.Findings | Sort-Object @{ e = { $order[$_.Severity] } }, Category)
   $issues = @($fs | Where-Object { $_.Severity -ne 'ok' })
   $oks = @($fs | Where-Object { $_.Severity -eq 'ok' })
   $cnt = @{}; foreach ($k in 'bad', 'warn', 'info', 'ok') { $cnt[$k] = @($fs | Where-Object { $_.Severity -eq $k }).Count }
   $h = { param($s) ConvertTo-HtmlText $s }
+  $lang = if ($script:Lang -eq 'ru') { 'ru' } else { 'en' }
+  $dateLong = if ($lang -eq 'ru') { $Result.Date.ToString('dd.MM.yyyy в HH:mm') } else { $Result.Date.ToString('yyyy-MM-dd HH:mm') }
 
   $sb = New-Object System.Text.StringBuilder
   $null = $sb.Append(@"
 <!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PC Checkup — $($Result.Computer) — $($Result.Date.ToString('dd.MM.yyyy HH:mm'))</title>
+<html lang="$lang"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC Checkup — $($Result.Computer) — $($Result.Date.ToString('yyyy-MM-dd HH:mm'))</title>
 <style>
 :root{--bg:#2E3440;--card:#3B4252;--card2:#434C5E;--line:#4C566A;--fg:#ECEFF4;--dim:#D8DEE9;--muted:#9aa5b8;--accent:#88C0D0;--blue:#5E81AC;--frost:#81A1C1;--red:#BF616A;--orange:#D08770;--yellow:#EBCB8B;--green:#A3BE8C}
 *{box-sizing:border-box}
@@ -61,29 +65,29 @@ td.num{white-space:nowrap;font-variant-numeric:tabular-nums}
 footer{margin-top:40px;color:var(--muted);font-size:13px}
 </style></head><body><div class="wrap">
 <h1>❄ PC Checkup</h1>
-<div class="sub">Компьютер <b>$(& $h $Result.Computer)</b> · проверен $($Result.Date.ToString('dd.MM.yyyy в HH:mm')) · проверка ничего не меняла на компьютере</div>
+<div class="sub">$(L 'Компьютер' 'Computer') <b>$(& $h $Result.Computer)</b> · $(L 'проверен' 'checked') $dateLong · $(L 'проверка ничего не меняла на компьютере' 'the check changed nothing on the computer')</div>
 <div class="chips">
-<div class="chip bad"><b>$($cnt.bad)</b>проблем</div>
-<div class="chip warn"><b>$($cnt.warn)</b>стоит глянуть</div>
-<div class="chip info"><b>$($cnt.info)</b>к сведению</div>
-<div class="chip ok"><b>$($cnt.ok)</b>в порядке</div>
+<div class="chip bad"><b>$($cnt.bad)</b>$(L 'проблем' 'problems')</div>
+<div class="chip warn"><b>$($cnt.warn)</b>$(L 'стоит глянуть' 'worth a look')</div>
+<div class="chip info"><b>$($cnt.info)</b>$(L 'к сведению' 'FYI')</div>
+<div class="chip ok"><b>$($cnt.ok)</b>$(L 'в порядке' 'OK')</div>
 </div>
 "@)
 
-  if ($Result.Info.Contains('Внимание')) { $null = $sb.Append("<p class=`"note`">$(& $h $Result.Info['Внимание'])</p>") }
+  if ($Result.Info.Contains('!')) { $null = $sb.Append("<p class=`"note`">$(& $h $Result.Info['!'])</p>") }
 
-  # Цифры (было / стало)
+  # Numbers (before / now). Old metric files have no Key — fall back to Name.
   $prevMap = @{}
   $prevDate = ''
-  if ($Previous) { $prevDate = "$($Previous.Date)"; foreach ($m in @($Previous.Metrics)) { $prevMap["$($m.Name)"] = $m } }
-  $null = $sb.Append('<h2>Цифры</h2><div class="card"><table><tr><th>Показатель</th>')
-  if ($prevDate) { $null = $sb.Append("<th>Было ($(& $h $prevDate))</th>") }
-  $null = $sb.Append('<th>Сейчас</th></tr>')
+  if ($Previous) { $prevDate = "$($Previous.Date)"; foreach ($m in @($Previous.Metrics)) { $k = if ($m.Key) { "$($m.Key)" } else { "$($m.Name)" }; $prevMap[$k] = $m } }
+  $null = $sb.Append("<h2>$(L 'Цифры' 'Numbers')</h2><div class=`"card`"><table><tr><th>$(L 'Показатель' 'Metric')</th>")
+  if ($prevDate) { $null = $sb.Append("<th>$(L 'Было' 'Before') ($(& $h $prevDate))</th>") }
+  $null = $sb.Append("<th>$(L 'Сейчас' 'Now')</th></tr>")
   foreach ($m in $Result.Metrics) {
     $cur = "$($m.Value) $($m.Unit)"
     $null = $sb.Append("<tr><td>$(& $h $m.Name)</td>")
     if ($prevDate) {
-      $p = $prevMap["$($m.Name)"]
+      $p = $prevMap["$($m.Key)"]; if (-not $p) { $p = $prevMap["$($m.Name)"] }
       $cls = 'same'; $arrow = ''
       if ($p) {
         $a = [double]$p.Value; $b = [double]$m.Value
@@ -92,29 +96,28 @@ footer{margin-top:40px;color:var(--muted);font-size:13px}
           $cls = if ($good) { 'better' } else { 'worse' }
           $arrow = if ($b -gt $a) { ' ▲' } else { ' ▼' }
         }
-        $null = $sb.Append("<td class=`"num same`">$($p.Value) $($p.Unit)</td>")
+        $null = $sb.Append("<td class=`"num same`">$($p.Value) $($m.Unit)</td>")
       } else { $null = $sb.Append('<td class="num same">—</td>') }
       $null = $sb.Append("<td class=`"num $cls`">$cur$arrow</td></tr>")
     } else { $null = $sb.Append("<td class=`"num`">$cur</td></tr>") }
   }
   $null = $sb.Append('</table></div>')
 
-  # Находки и советы
-  $null = $sb.Append('<h2>Что нашёл и что советую</h2>')
-  if (-not $issues.Count) { $null = $sb.Append('<p class="note">Ничего плохого не нашёл — компьютер в хорошем состоянии. 🎉</p>') }
+  # Findings and advice
+  $null = $sb.Append("<h2>$(L 'Что нашёл и что советую' 'What I found and what I suggest')</h2>")
+  if (-not $issues.Count) { $null = $sb.Append("<p class=`"note`">$(L 'Ничего плохого не нашёл — компьютер в хорошем состоянии.' 'Nothing bad found — the computer is in good shape.') 🎉</p>") }
   $n = 0
   foreach ($f in $issues) {
     $n++
     $null = $sb.Append("<div class=`"item $($f.Severity)`"><div class=`"top`"><span class=`"n`">$n.</span><span class=`"t`">$(& $h $f.Title)</span><span class=`"badge $($f.Severity)`">$($sevName[$f.Severity])</span><span class=`"cat`">$(& $h $f.Category)</span></div>")
     if ($f.Detail) { $null = $sb.Append("<div class=`"detail`">$(& $h $f.Detail)</div>") }
-    if ($f.Advice) { $null = $sb.Append("<div class=`"advice`"><b>Что делать:</b> $(& $h $f.Advice)</div>") }
-    if ($f.ActionLabel) { $null = $sb.Append("<div class=`"act`">В окне PC Checkup есть кнопка: «$(& $h $f.ActionLabel)»</div>") }
+    if ($f.Advice) { $null = $sb.Append("<div class=`"advice`"><b>$(L 'Что делать:' 'What to do:')</b> $(& $h $f.Advice)</div>") }
+    if ($f.ActionLabel) { $null = $sb.Append("<div class=`"act`">$(L 'В окне PC Checkup есть кнопка' 'The PC Checkup window has a button'): «$(& $h $f.ActionLabel)»</div>") }
     $null = $sb.Append('</div>')
   }
 
-  # В порядке
   if ($oks.Count) {
-    $null = $sb.Append('<h2>Что в порядке</h2>')
+    $null = $sb.Append("<h2>$(L 'Что в порядке' 'What is fine')</h2>")
     foreach ($f in $oks) {
       $null = $sb.Append("<div class=`"item ok`"><div class=`"top`"><span class=`"t`">✓ $(& $h $f.Title)</span><span class=`"cat`">$(& $h $f.Category)</span></div>")
       if ($f.Detail) { $null = $sb.Append("<div class=`"detail`">$(& $h $f.Detail)</div>") }
@@ -122,11 +125,10 @@ footer{margin-top:40px;color:var(--muted);font-size:13px}
     }
   }
 
-  # Железо
-  $null = $sb.Append('<h2>О компьютере</h2><div class="grid">')
-  foreach ($k in $Result.Info.Keys) { if ($k -ne 'Внимание') { $null = $sb.Append("<div class=`"kv`"><div class=`"k`">$(& $h $k)</div><div class=`"v`">$(& $h $Result.Info[$k])</div></div>") } }
+  $null = $sb.Append("<h2>$(L 'О компьютере' 'About this computer')</h2><div class=`"grid`">")
+  foreach ($k in $Result.Info.Keys) { if ($k -ne '!') { $null = $sb.Append("<div class=`"kv`"><div class=`"k`">$(& $h $k)</div><div class=`"v`">$(& $h $Result.Info[$k])</div></div>") } }
   $null = $sb.Append('</div>')
 
-  $null = $sb.Append('<footer>Отчёт создан программой PC Checkup. Проверка только читала данные. Пароли, cookies, история браузера и личные файлы не открывались.</footer></div></body></html>')
+  $null = $sb.Append("<footer>$(L 'Отчёт создан программой PC Checkup. Проверка только читала данные. Пароли, cookies, история браузера и личные файлы не открывались.' 'Report made by PC Checkup. The check only read data. Passwords, cookies, browser history and personal files were not opened.')</footer></div></body></html>")
   [IO.File]::WriteAllText($OutFile, $sb.ToString(), (New-Object System.Text.UTF8Encoding($true)))
 }
